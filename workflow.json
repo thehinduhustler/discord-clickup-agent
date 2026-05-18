@@ -1,0 +1,412 @@
+{
+  "name": "Discord → ClickUp AI Sprint Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "discord-clickup-agent",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000001",
+      "name": "Discord Webhook (Inbound)",
+      "type": "n8n-nodes-base.webhook",
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "discord-clickup-agent-webhook",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "jsCode": "// Discord can ping the webhook (PING type=1). Echo it back so verification passes.\nconst body = $input.first().json.body || $input.first().json;\nif (body && body.type === 1) {\n  return [{ json: { __discord_ping: true, type: 1 } }];\n}\n\n// Otherwise extract the user message for classification.\nconst content = body.content || body.message?.content || body.data?.options?.[0]?.value || '';\nconst author = body.author?.username || body.member?.user?.username || 'unknown';\nconst channelId = body.channel_id || body.channel || '';\nconst messageId = body.id || body.message?.id || '';\nconst guildId = body.guild_id || body.guild || '';\n\nreturn [{\n  json: {\n    __discord_ping: false,\n    content,\n    author,\n    channelId,\n    messageId,\n    guildId,\n    receivedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "a1b2c3d4-0002-4000-8000-000000000002",
+      "name": "Parse Discord Payload",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        460,
+        300
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ping-check",
+              "leftValue": "={{ $json.__discord_ping }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0003-4000-8000-000000000003",
+      "name": "Is Discord Ping?",
+      "type": "n8n-nodes-base.if",
+      "position": [
+        680,
+        300
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"type\": 1}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0004-4000-8000-000000000004",
+      "name": "Respond to Ping",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [
+        900,
+        180
+      ],
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Classify the following Discord message into a structured ClickUp task.\n\nMessage from {{ $json.author }}:\n\"\"\"\n{{ $json.content }}\n\"\"\"\n\nReturn ONLY valid JSON matching this schema (no markdown fences, no commentary):\n\n{\n  \"classification\": \"bug\" | \"feature\" | \"question\" | \"chore\" | \"noise\",\n  \"title\": \"Short imperative title, max 80 chars\",\n  \"description\": \"1-3 sentence markdown description\",\n  \"severity\": \"low\" | \"medium\" | \"high\" | \"critical\",\n  \"components\": [\"tag1\", \"tag2\"],\n  \"suggested_next_step\": \"One sentence\",\n  \"needs_human_review\": true | false,\n  \"confidence\": 0.0-1.0\n}\n\nRules:\n- If the message is casual chat with no actionable content, set classification to \"noise\" and the rest can be empty/zero.\n- If ambiguous, set needs_human_review to true.\n- For bugs, infer severity from impact words.\n- Components are short kebab-case tags inferred from message context.",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are a project-management triage agent. You return strict JSON only — no commentary, no markdown fences. Be conservative: when in doubt, flag for human review."
+        }
+      },
+      "id": "a1b2c3d4-0005-4000-8000-000000000005",
+      "name": "Classify with Claude",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "position": [
+        900,
+        420
+      ],
+      "typeVersion": 1.5
+    },
+    {
+      "parameters": {
+        "model": "claude-sonnet-4-5",
+        "options": {
+          "temperature": 0.2,
+          "maxTokensToSample": 1024
+        }
+      },
+      "id": "a1b2c3d4-0006-4000-8000-000000000006",
+      "name": "Anthropic Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "position": [
+        900,
+        620
+      ],
+      "typeVersion": 1.2
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse Claude's JSON output and skip noise.\nlet text = $input.first().json.text || $input.first().json.output || '';\ntext = text.trim();\n\n// Strip optional markdown fences\nif (text.startsWith('```')) {\n  text = text.replace(/^```(?:json)?\\s*/, '').replace(/```\\s*$/, '').trim();\n}\n\nlet parsed;\ntry {\n  parsed = JSON.parse(text);\n} catch (e) {\n  return [{\n    json: {\n      __skip: true,\n      reason: 'Claude returned non-JSON',\n      raw: text\n    }\n  }];\n}\n\n// Skip noise messages\nif (parsed.classification === 'noise') {\n  return [{\n    json: {\n      __skip: true,\n      reason: 'Classified as noise',\n      parsed\n    }\n  }];\n}\n\n// Get original discord context from earlier node\nconst discordCtx = $('Parse Discord Payload').first().json;\n\n// Map severity → ClickUp priority (1=urgent, 4=low)\nconst severityToPriority = { critical: 1, high: 2, medium: 3, low: 4 };\nconst priority = severityToPriority[parsed.severity] || 3;\n\n// Map classification → tag\nconst tags = ['from-discord', parsed.classification, ...(parsed.components || [])];\n\nreturn [{\n  json: {\n    __skip: false,\n    name: parsed.title,\n    description: parsed.description +\n      '\\n\\n---\\n*Suggested next step:* ' + (parsed.suggested_next_step || '_n/a_') +\n      '\\n*Reported by:* ' + discordCtx.author +\n      '\\n*Confidence:* ' + (parsed.confidence || 0).toFixed(2) +\n      (parsed.needs_human_review ? '\\n*⚠️ Needs human review*' : ''),\n    priority,\n    tags,\n    classification: parsed.classification,\n    needs_human_review: parsed.needs_human_review,\n    discord_message_id: discordCtx.messageId,\n    discord_channel_id: discordCtx.channelId\n  }\n}];"
+      },
+      "id": "a1b2c3d4-0007-4000-8000-000000000007",
+      "name": "Build ClickUp Task",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        1120,
+        420
+      ],
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "skip-check",
+              "leftValue": "={{ $json.__skip }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0008-4000-8000-000000000008",
+      "name": "Should Create Task?",
+      "type": "n8n-nodes-base.if",
+      "position": [
+        1340,
+        420
+      ],
+      "typeVersion": 2.2
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.clickup.com/api/v2/list/{{ $env.CLICKUP_LIST_ID }}/task",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"name\": {{ JSON.stringify($json.name) }},\n  \"description\": {{ JSON.stringify($json.description) }},\n  \"priority\": {{ $json.priority }},\n  \"tags\": {{ JSON.stringify($json.tags) }}\n}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0009-4000-8000-000000000009",
+      "name": "Create ClickUp Task",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1560,
+        320
+      ],
+      "typeVersion": 4.2,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "clickup-auth",
+          "name": "ClickUp API Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://discord.com/api/v10/channels/{{ $('Build ClickUp Task').first().json.discord_channel_id }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"content\": \"✅ Created ClickUp task: **{{ $('Build ClickUp Task').first().json.name }}** ({{ $('Build ClickUp Task').first().json.classification }}) → \" + ($json.url || 'task created'),\n  \"message_reference\": {\n    \"message_id\": {{ JSON.stringify($('Build ClickUp Task').first().json.discord_message_id) }},\n    \"channel_id\": {{ JSON.stringify($('Build ClickUp Task').first().json.discord_channel_id) }},\n    \"fail_if_not_exists\": false\n  }\n}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0010-4000-8000-000000000010",
+      "name": "Reply in Discord",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1780,
+        320
+      ],
+      "typeVersion": 4.2,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "discord-bot-auth",
+          "name": "Discord Bot Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": true, \"created\": {{ !$('Build ClickUp Task').first().json.__skip }} }",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0011-4000-8000-000000000011",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [
+        2000,
+        320
+      ],
+      "typeVersion": 1.1
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": true, \"skipped\": true, \"reason\": {{ JSON.stringify($json.reason || 'noise') }} }",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0012-4000-8000-000000000012",
+      "name": "Respond Skipped",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [
+        1560,
+        540
+      ],
+      "typeVersion": 1.1
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Discord Webhook (Inbound)": {
+      "main": [
+        [
+          {
+            "node": "Parse Discord Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Discord Payload": {
+      "main": [
+        [
+          {
+            "node": "Is Discord Ping?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Discord Ping?": {
+      "main": [
+        [
+          {
+            "node": "Respond to Ping",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Classify with Claude",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify with Claude": {
+      "main": [
+        [
+          {
+            "node": "Build ClickUp Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anthropic Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Classify with Claude",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build ClickUp Task": {
+      "main": [
+        [
+          {
+            "node": "Should Create Task?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Create Task?": {
+      "main": [
+        [
+          {
+            "node": "Create ClickUp Task",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create ClickUp Task": {
+      "main": [
+        [
+          {
+            "node": "Reply in Discord",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply in Discord": {
+      "main": [
+        [
+          {
+            "node": "Respond OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1.0.0",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "discord-clickup-agent-template"
+  },
+  "id": "discord-clickup-agent",
+  "tags": [
+    {
+      "createdAt": "2026-05-18T17:00:00.000Z",
+      "updatedAt": "2026-05-18T17:00:00.000Z",
+      "id": "ai-agent",
+      "name": "AI Agent"
+    },
+    {
+      "createdAt": "2026-05-18T17:00:00.000Z",
+      "updatedAt": "2026-05-18T17:00:00.000Z",
+      "id": "discord",
+      "name": "Discord"
+    },
+    {
+      "createdAt": "2026-05-18T17:00:00.000Z",
+      "updatedAt": "2026-05-18T17:00:00.000Z",
+      "id": "clickup",
+      "name": "ClickUp"
+    }
+  ]
+}

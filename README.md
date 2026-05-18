@@ -36,7 +36,7 @@ Project managers spend ~5 hours/week translating chat noise into tickets. This a
 
 ```bash
 # 1. Clone
-git clone <this-repo> discord-clickup-agent
+git clone https://github.com/thehinduhustler/discord-clickup-agent
 cd discord-clickup-agent
 
 # 2. Configure
@@ -46,15 +46,34 @@ cp .env.example .env
 # 3. Import the n8n workflow
 # Open n8n → Workflows → Import from File → select workflow.json
 
-# 4. Activate and send a test message in your configured channel
+# 4. Follow SETUP.md to wire credentials, then activate and send a test message
 ```
 
 ## Files
 
-- `workflow.json` — the n8n workflow (importable)
+- `workflow.json` — the n8n workflow (12 nodes, importable)
+- `SETUP.md` — step-by-step setup guide (20-30 min, non-technical-friendly)
 - `prompts/classify.md` — the Claude prompt for classification (tunable)
-- `examples/` — sample Discord messages and the resulting ClickUp tickets
+- `examples/bridge.js` — optional Discord→n8n bridge script if you don't want slash commands
+- `examples/test-payload.json` — sample POST body to test the webhook without Discord
+- `examples/sample-bug.md` — example classification (input → output)
 - `.env.example` — required credentials
+
+## How it works
+
+```
+Discord message
+    ↓
+[Webhook] → [Parse payload] → [Discord ping check]
+                                       ↓
+                              [Claude classifies via langchain.chainLlm]
+                                       ↓
+                         [Build structured ClickUp task w/ priority + tags]
+                                       ↓
+                              [Skip noise / Create task]
+                                       ↓
+                              [Reply in Discord with task link]
+```
 
 ## License
 

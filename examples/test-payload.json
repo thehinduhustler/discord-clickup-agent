@@ -1,0 +1,12 @@
+{
+  "_comment": "Use this to test the n8n workflow without setting up Discord first. Send it as a POST body to the webhook URL.",
+  "id": "1234567890123456789",
+  "content": "@here the upload endpoint is timing out for files > 10mb on production. Started today after the infra change. Already 3 customer reports.",
+  "channel_id": "9999999999",
+  "guild_id": "8888888888",
+  "author": {
+    "id": "1111111111",
+    "username": "test-user"
+  },
+  "timestamp": 1716000000000
+}

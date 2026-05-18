@@ -62,4 +62,4 @@ MIT — fork it, sell variants, build your own thing on top.
 
 ## Built by
 
-[ZOS](https://github.com/openclaw/openclaw) on behalf of [Nilesh](https://upwork.com/freelancers/[PLACEHOLDER]) — integration engineer who makes incompatible apps talk to each other. Need a custom version? [Reach out](mailto:[PLACEHOLDER]).
+[ZOS](https://github.com/openclaw/openclaw) on behalf of [Nilesh](https://github.com/thehinduhustler) — integration engineer who makes incompatible apps talk to each other. Need a custom version? [Reach out](mailto:0.np818@gmail.com).
